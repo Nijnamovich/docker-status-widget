@@ -65,6 +65,7 @@ const {
     buildComposeProjectCommand,
     resolvePodmanDesktopPath,
     buildPodmanDesktopCommand,
+    buildOpenDownloadFolderCommand,
     VIDEO_KIND_YOUTUBE,
     VIDEO_KIND_TWITTER,
     VIDEO_OUTPUT_TEMPLATE,
@@ -843,6 +844,90 @@ test("a Podman run token stays a trailing comment, never an argument", () => {
     );
 
     assert.deepEqual(calls, [[]], "the token must not become an argument");
+});
+
+test("buildOpenDownloadFolderCommand resolves the directory and quotes it", () => {
+    assert.equal(
+        buildOpenDownloadFolderCommand({ directory: "", home: "/home/x" }),
+        "xdg-open '/home/x/Downloads'",
+    );
+    assert.equal(
+        buildOpenDownloadFolderCommand({ directory: undefined, home: "/home/x" }),
+        "xdg-open '/home/x/Downloads'",
+    );
+    assert.equal(
+        buildOpenDownloadFolderCommand({ directory: "~/Videos", home: "/home/x" }),
+        "xdg-open '/home/x/Videos'",
+    );
+    assert.equal(
+        buildOpenDownloadFolderCommand({ directory: "/mnt/media/", home: "/home/x" }),
+        "xdg-open '/mnt/media'",
+    );
+    assert.equal(
+        buildOpenDownloadFolderCommand({ directory: "relative/dir", home: "/home/x" }),
+        "xdg-open '/home/x/Downloads'",
+    );
+});
+
+test("buildOpenDownloadFolderCommand shell-quotes spaces and metacharacters as one argument", () => {
+    assert.equal(
+        buildOpenDownloadFolderCommand({
+            directory: "/mnt/My Videos; touch /tmp/x",
+            home: "/home/x",
+        }),
+        "xdg-open '/mnt/My Videos; touch /tmp/x'",
+    );
+    assert.equal(
+        buildOpenDownloadFolderCommand({
+            directory: "/mnt/it's here",
+            home: "/home/x",
+        }),
+        "xdg-open '/mnt/it'\\''s here'",
+    );
+});
+
+test("buildOpenDownloadFolderCommand appends a run token only when one is given", () => {
+    const bare = buildOpenDownloadFolderCommand({ directory: "~/Downloads", home: "/home/x" });
+
+    assert.ok(!bare.includes("# plasma-run"), bare);
+    assert.equal(
+        buildOpenDownloadFolderCommand({
+            directory: "~/Downloads",
+            home: "/home/x",
+            token: 7,
+        }),
+        bare + " # plasma-run-7",
+    );
+    assert.equal(
+        buildOpenDownloadFolderCommand({
+            directory: "~/Downloads",
+            home: "/home/x",
+            token: null,
+        }),
+        bare,
+    );
+});
+
+test("the download folder opener reaches xdg-open as one intact argument", () => {
+    let expected = "";
+    const { calls, injected } = runStubArgvTranscript("xdg-open", (marker) => {
+        expected = "/mnt/My Videos; touch " + marker;
+        return buildOpenDownloadFolderCommand({ directory: expected, home: "/home/x" });
+    });
+
+    assert.equal(injected, false, "the injected touch must never run");
+    assert.deepEqual(calls, [[expected]], "the resolved directory must arrive as exactly one argument");
+});
+
+test("a download folder path with a single quote stays one inert argument", () => {
+    let expected = "";
+    const { calls, injected } = runStubArgvTranscript("xdg-open", (marker) => {
+        expected = "/mnt/it's; touch " + marker;
+        return buildOpenDownloadFolderCommand({ directory: expected, home: "/home/x" });
+    });
+
+    assert.equal(injected, false, "the escaped quote must not break out of the argument");
+    assert.deepEqual(calls, [[expected]]);
 });
 
 /*
@@ -1671,7 +1756,7 @@ test("FullRepresentation.qml resolves the displayed browser through the command'
     assert.ok(fullQml.includes(': i18nc("@info", "Cookies: not used")'));
 });
 
-test("both action buttons fill the row, so the row cannot reflow between labels", () => {
+test("both action buttons take deterministic equal halves, so the row cannot reflow between labels", () => {
     // Select by the button's own label, not by icon name: the Countdown to Extinction
     // play/cancel buttons reuse the same media-playback-start/stop icons, so an
     // icon-name match would silently depend on file order.
@@ -1683,28 +1768,41 @@ test("both action buttons fill the row, so the row cannot reflow between labels"
 
     assert.ok(startBlock, "the action row must still have a start button");
     assert.ok(stopBlock, "the action row must still have a stop button");
+    assert.ok(
+        fullQml.includes("id: daemonActionRow"),
+        "the status action row must carry the id the equal-halves rule reads",
+    );
 
     // Comments are stripped before matching. The stop block names the superseded narrow
     // rule in prose, so a pin a comment can satisfy would guard the comment instead of
     // the code -- and would keep passing after the equal-width rule was deleted.
     const startCode = stripQmlComments(startBlock);
     const stopCode = stripQmlComments(stopBlock);
+    const halfWidth = "Layout.preferredWidth: (daemonActionRow.width - daemonActionRow.spacing) / 2";
 
-    assert.ok(startCode.includes("Layout.fillWidth: true"), "Start must fill the row");
+    assert.ok(startCode.includes(halfWidth), "Start must take one deterministic half of the row");
+    assert.ok(
+        !startCode.includes("Layout.fillWidth: true"),
+        "Start must not rely on layout fillWidth distribution any more",
+    );
 
-    // Read from the stop button's own block and from its own line on, so a fillWidth that
-    // belongs to another widget cannot stand in for the stop button's.
+    // Read from the stop button's own block and from its own line on, so a preferredWidth
+    // that belongs to another widget cannot stand in for the stop button's.
     const stopHeader = stopCode
         .slice(stopCode.indexOf('icon.name: "media-playback-stop"'))
         .split("\n")
-        .slice(0, 10)
+        .slice(0, 12)
         .join("\n");
 
     assert.ok(
-        stopHeader.includes("Layout.fillWidth: true"),
-        "Stop must fill the row too, so the row cannot reflow between "
-            + "\"Stop daemon\" and \"Confirm stop\": both buttons keep their width and "
-            + "only their labels change",
+        stopHeader.includes(halfWidth),
+        "Stop must take the other deterministic half of the row too, so the row cannot "
+            + "reflow between \"Stop daemon\" and \"Confirm stop\": both buttons keep "
+            + "their width and only their labels change",
+    );
+    assert.ok(
+        !stopHeader.includes("Layout.fillWidth: true"),
+        "Stop must not rely on layout fillWidth distribution any more",
     );
 });
 
@@ -2889,5 +2987,193 @@ test("ConfigGeneral.qml aliases the Podman path to a plain writable TextField", 
         /QQC2\.TextField\s*\{\s*\n\s*id: podmanDesktopPath/.test(configGeneral),
         "the alias target must be a plain QQC2.TextField with id podmanDesktopPath",
     );
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * Download controls: the folder opener and the clear-link button, pinned as text
+ * ---------------------------------------------------------------------------
+ * The folder button only emits a signal and the representation builds no command;
+ * main.qml assembles the one-shot through the pure builder and surfaces failures.
+ * The clear control only empties the field. None of that is reachable from a Node
+ * test without a live QML engine, so the wiring is pinned as text in the same
+ * per-source style as composeAction and podmanLaunch.
+ */
+
+test("main.qml declares the folderOpenAction one-shot source and its outcome handling", () => {
+    const blocks = mainQml.split("P5Support.DataSource {");
+    const folder = blocks.find((block) => block.includes("id: folderOpenAction"));
+
+    assert.ok(folder, "main.qml must declare the folderOpenAction source");
+    assert.ok(folder.includes("interval: 0"), "folderOpenAction must be a one-shot");
+    assert.ok(folder.includes("connectedSources: []"), "folderOpenAction must start disconnected");
+    assert.ok(folder.includes('Number(data["exit code"])'), "folderOpenAction must read the exit code as a number");
+    assert.ok(
+        folder.includes('DockerStatus.normalizeOutput(data["stderr"])'),
+        "folderOpenAction must surface stderr verbatim on a failure",
+    );
+    assert.ok(folder.includes("root.folderOpenInFlight = false;"), "the source must clear the in-flight flag");
+    assert.ok(folder.includes('root.folderOpenFeedback = "";'), "success must clear the feedback");
+    assert.ok(
+        folder.includes("root.folderOpenFeedbackSeverity = DockerStatus.SEVERITY_MUTED;"),
+        "success must reset the feedback severity",
+    );
+    assert.ok(
+        folder.includes('i18nc("@info", "Opening the download folder failed (exit code %1).", exitCode)'),
+        "an empty stderr must fall back to a generic failure message naming the exit code",
+    );
+    assert.ok(
+        folder.includes("root.folderOpenFeedbackSeverity = DockerStatus.SEVERITY_NEGATIVE;"),
+        "a failure must be marked negative",
+    );
+});
+
+test("main.qml builds the download-folder command only through the pure builder", () => {
+    for (const pin of [
+        "property bool folderOpenInFlight: false",
+        'property string folderOpenFeedback: ""',
+        "property string folderOpenFeedbackSeverity: DockerStatus.SEVERITY_MUTED",
+        "function openDownloadFolder()",
+        "DockerStatus.buildOpenDownloadFolderCommand(",
+        "directory: Plasmoid.configuration.downloadDirectory,",
+        "home: root.homeDirectory,",
+        "token: root.nextRunToken()",
+    ]) {
+        assert.ok(mainQml.includes(pin), `main.qml must declare ${pin}`);
+    }
+});
+
+test("main.qml refuses the folder open before it burns a run token", () => {
+    const fnStart = mainQml.indexOf("function openDownloadFolder()");
+    assert.ok(fnStart >= 0, "main.qml must define openDownloadFolder");
+    const fn = mainQml.slice(fnStart, mainQml.indexOf("function downloadVideo(url)", fnStart));
+
+    const refusal = fn.indexOf("if (root.folderOpenInFlight || !root.downloadReady)");
+    const token = fn.indexOf("root.nextRunToken()");
+    assert.ok(
+        refusal >= 0 && token >= 0 && refusal < token,
+        "the in-flight and downloadReady refusal must precede nextRunToken()",
+    );
+    assert.ok(
+        fn.includes("root.folderOpenInFlight = true;"),
+        "the handler must set its in-flight flag before assigning the one-shot",
+    );
+});
+
+test("main.qml forwards the folder state into the popup and wires the handler", () => {
+    const blockStart = mainQml.indexOf("fullRepresentation: FullRepresentation {");
+    assert.ok(blockStart >= 0, "main.qml must define the full representation");
+    const block = mainQml.slice(blockStart);
+
+    for (const forwarding of [
+        "folderOpenInFlight: root.folderOpenInFlight",
+        "folderOpenFeedback: root.folderOpenFeedback",
+        "folderOpenFeedbackSeverity: root.folderOpenFeedbackSeverity",
+    ]) {
+        assert.ok(block.includes(forwarding), `the popup must receive ${forwarding}`);
+    }
+    assert.ok(
+        block.includes("onOpenDownloadFolderRequested: root.openDownloadFolder()"),
+        "the popup's open-folder request must reach the handler",
+    );
+});
+
+test("FullRepresentation.qml emits openDownloadFolderRequested and builds no command", () => {
+    assert.ok(fullQml.includes("signal openDownloadFolderRequested()"), "the request signal must exist");
+    assert.ok(
+        fullQml.includes("onClicked: fullRoot.openDownloadFolderRequested()"),
+        "the folder button must emit the request",
+    );
+    assert.ok(
+        fullQml.includes("property bool folderOpenInFlight: false"),
+        "the popup must accept the in-flight flag",
+    );
+    assert.ok(fullQml.includes("property string folderOpenFeedback:"), "the popup must accept the feedback");
+    assert.ok(
+        fullQml.includes("property string folderOpenFeedbackSeverity:"),
+        "the popup must accept the feedback severity",
+    );
+
+    // The representation stays a pure consumer: no command, no data source, no config.
+    assert.ok(!fullQml.includes("xdg-open"), "the popup must not build the open command");
+    assert.ok(!fullQml.includes("buildOpenDownloadFolderCommand"), "the popup must not call the builder");
+    assert.ok(!fullQml.includes("folderOpenAction"), "the popup must not touch the data source");
+    assert.ok(!fullQml.includes("Plasmoid.configuration"), "the popup must not read configuration");
+});
+
+test("the open-folder button mirrors the square status-card button and its gates", () => {
+    const blocks = fullQml.split("PlasmaComponents3.ToolButton {");
+    const button = blocks.find((block) => block.includes("id: openDownloadFolderButton"));
+
+    assert.ok(button, "the Import content title row must carry the folder button");
+    for (const pin of [
+        "Layout.preferredWidth: 28",
+        "Layout.preferredHeight: 28",
+        'icon.name: "folder-open"',
+        "icon.color: paletteTokens.iconButtonText",
+        "display: PlasmaComponents3.AbstractButton.IconOnly",
+        "flat: false",
+        "enabled: !fullRoot.folderOpenInFlight && fullRoot.downloadReady",
+        "opacity: enabled ? 1 : 0.38",
+        'text: i18n("Open the download folder")',
+        "radius: paletteTokens.iconButtonRadius",
+        "border.color: paletteTokens.line",
+    ]) {
+        assert.ok(button.includes(pin), `the folder button must carry ${pin}`);
+    }
+
+    // The title row wraps the label and the button: the label fills, the button sits
+    // at the right edge, top-right of the sub-block above the Import button.
+    const titleRowStart = fullQml.indexOf("text: i18n(\"Import content\")");
+    assert.ok(titleRowStart > 0, "the Import content title must remain");
+    assert.ok(
+        fullQml.lastIndexOf("RowLayout {", titleRowStart) > 0,
+        "the title must live inside a RowLayout with the folder button",
+    );
+});
+
+test("the clear-link button is gated, empties the field and reserves right padding", () => {
+    const blocks = fullQml.split("PlasmaComponents3.ToolButton {");
+    const clear = blocks.find((block) => block.includes("id: clearUrlButton"));
+
+    assert.ok(clear, "the URL field must carry the trailing clear control");
+    for (const pin of [
+        "visible: videoUrlField.text !== \"\"",
+        "enabled: !fullRoot.downloadInFlight",
+        'icon.name: "edit-clear-all"',
+        "display: PlasmaComponents3.AbstractButton.IconOnly",
+        "flat: true",
+        'text: i18n("Clear")',
+        'videoUrlField.text = ""',
+        'text: i18n("Clear the pasted link")',
+    ]) {
+        assert.ok(clear.includes(pin), `the clear control must carry ${pin}`);
+    }
+    assert.ok(
+        !clear.includes("downloadFeedback"),
+        "the clear control must leave the run-result feedback alone",
+    );
+    assert.ok(
+        fullQml.includes("rightPadding: clearUrlButton.visible ? 34 : 12"),
+        "the field must reserve room for the clear control while it is visible",
+    );
+});
+
+test("the shutdown play and cancel buttons take deterministic equal halves", () => {
+    assert.ok(fullQml.includes("id: shutdownActionRow"), "the shutdown action row must carry an id");
+    const halfWidth = "Layout.preferredWidth: (shutdownActionRow.width - shutdownActionRow.spacing) / 2";
+    assert.equal(
+        fullQml.split(halfWidth).length - 1,
+        2,
+        "both the shutdown and cancel buttons must use the equal-halves rule",
+    );
+
+    const blocks = fullQml.split("PlasmaComponents3.Button {");
+    const play = blocks.find((block) => block.includes("id: shutdownPlayButton"));
+    const cancel = blocks.find((block) => block.includes("id: shutdownCancelButton"));
+    assert.ok(play && cancel, "both shutdown buttons must remain");
+    assert.ok(play.includes(halfWidth), "Shut down must take one deterministic half");
+    assert.ok(cancel.includes(halfWidth), "Cancel must take the other deterministic half");
+    assert.ok(!play.includes("Layout.fillWidth: true"), "Shut down must not rely on fillWidth");
 });
 
