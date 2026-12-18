@@ -1756,7 +1756,7 @@ test("FullRepresentation.qml resolves the displayed browser through the command'
     assert.ok(fullQml.includes(': i18nc("@info", "Cookies: not used")'));
 });
 
-test("both action buttons take deterministic equal halves, so the row cannot reflow between labels", () => {
+test("both daemon action buttons split the row equally through reflow-safe equal hints", () => {
     // Select by the button's own label, not by icon name: the Countdown to Extinction
     // play/cancel buttons reuse the same media-playback-start/stop icons, so an
     // icon-name match would silently depend on file order.
@@ -1770,39 +1770,51 @@ test("both action buttons take deterministic equal halves, so the row cannot ref
     assert.ok(stopBlock, "the action row must still have a stop button");
     assert.ok(
         fullQml.includes("id: daemonActionRow"),
-        "the status action row must carry the id the equal-halves rule reads",
+        "the status action row must carry its id",
     );
 
-    // Comments are stripped before matching. The stop block names the superseded narrow
-    // rule in prose, so a pin a comment can satisfy would guard the comment instead of
-    // the code -- and would keep passing after the equal-width rule was deleted.
+    // The row spans the card and stays unbounded; the equal width comes from the
+    // engine splitting the available space between two equal expanding hints.
+    const rowStart = fullQml.indexOf("id: daemonActionRow");
+    const rowBlock = stripQmlComments(fullQml.slice(rowStart, fullQml.indexOf("spacing: 9", rowStart)));
+    assert.ok(rowBlock.includes("Layout.fillWidth: true"), "the status action row must fill the card");
+    assert.ok(
+        rowBlock.includes("Layout.maximumWidth: Number.POSITIVE_INFINITY"),
+        "the status action row must stay unbounded so fillWidth really spans the card",
+    );
+
+    // Comments are stripped before matching so prose cannot satisfy or defeat a pin.
     const startCode = stripQmlComments(startBlock);
     const stopCode = stripQmlComments(stopBlock);
-    const halfWidth = "Layout.preferredWidth: (daemonActionRow.width - daemonActionRow.spacing) / 2";
 
-    assert.ok(startCode.includes(halfWidth), "Start must take one deterministic half of the row");
+    assert.ok(startCode.includes("Layout.fillWidth: true"), "Start must be an expanding item");
     assert.ok(
-        !startCode.includes("Layout.fillWidth: true"),
-        "Start must not rely on layout fillWidth distribution any more",
+        startCode.includes("Layout.preferredWidth: 1"),
+        "Start must carry the equal base hint so the engine splits equal halves",
+    );
+    assert.ok(
+        !startCode.includes("Layout.preferredWidth: (daemonActionRow.width"),
+        "Start must never derive its preferredWidth from the row's own width: that froze "
+            + "the row on narrow popups and narrowed the pair to an overflow",
     );
 
-    // Read from the stop button's own block and from its own line on, so a preferredWidth
-    // that belongs to another widget cannot stand in for the stop button's.
+    // Read from the stop button's own block and from its own line on, so a hint that
+    // belongs to another widget cannot stand in for the stop button's.
     const stopHeader = stopCode
         .slice(stopCode.indexOf('icon.name: "media-playback-stop"'))
         .split("\n")
         .slice(0, 12)
         .join("\n");
 
+    assert.ok(stopHeader.includes("Layout.fillWidth: true"), "Stop must be an expanding item too");
     assert.ok(
-        stopHeader.includes(halfWidth),
-        "Stop must take the other deterministic half of the row too, so the row cannot "
-            + "reflow between \"Stop daemon\" and \"Confirm stop\": both buttons keep "
-            + "their width and only their labels change",
+        stopHeader.includes("Layout.preferredWidth: 1"),
+        "Stop must carry the same equal base hint as Start, so between \"Stop daemon\" "
+            + "and \"Confirm stop\" both buttons keep their width and only labels change",
     );
     assert.ok(
-        !stopHeader.includes("Layout.fillWidth: true"),
-        "Stop must not rely on layout fillWidth distribution any more",
+        !stopHeader.includes("Layout.preferredWidth: (daemonActionRow.width"),
+        "Stop must never derive its preferredWidth from the row's own width either",
     );
 });
 
@@ -3159,21 +3171,45 @@ test("the clear-link button is gated, empties the field and reserves right paddi
     );
 });
 
-test("the shutdown play and cancel buttons take deterministic equal halves", () => {
+test("the shutdown play and cancel buttons split the row equally through reflow-safe equal hints", () => {
     assert.ok(fullQml.includes("id: shutdownActionRow"), "the shutdown action row must carry an id");
-    const halfWidth = "Layout.preferredWidth: (shutdownActionRow.width - shutdownActionRow.spacing) / 2";
+
+    const rowStart = fullQml.indexOf("id: shutdownActionRow");
+    const rowBlock = stripQmlComments(fullQml.slice(rowStart, fullQml.indexOf("spacing: 9", rowStart)));
+    assert.ok(rowBlock.includes("Layout.fillWidth: true"), "the shutdown action row must fill the card");
+    assert.ok(
+        rowBlock.includes("Layout.maximumWidth: Number.POSITIVE_INFINITY"),
+        "the shutdown action row must stay unbounded so fillWidth really spans the card",
+    );
+
+    const code = stripQmlComments(fullQml);
     assert.equal(
-        fullQml.split(halfWidth).length - 1,
-        2,
-        "both the shutdown and cancel buttons must use the equal-halves rule",
+        (code.match(/Layout\.preferredWidth: 1\b/g) || []).length,
+        4,
+        "the two paired rows carry exactly four equal-hint preferredWidths (two per pair)",
+    );
+    assert.ok(
+        !code.includes("Layout.preferredWidth: (shutdownActionRow.width"),
+        "no shutdown button may derive its preferredWidth from the row's own width",
+    );
+    assert.ok(
+        !code.includes("Layout.preferredWidth: (daemonActionRow.width"),
+        "no daemon button may derive its preferredWidth from the row's own width",
     );
 
     const blocks = fullQml.split("PlasmaComponents3.Button {");
-    const play = blocks.find((block) => block.includes("id: shutdownPlayButton"));
-    const cancel = blocks.find((block) => block.includes("id: shutdownCancelButton"));
+    const play = stripQmlComments(blocks.find((block) => block.includes("id: shutdownPlayButton")) || "");
+    const cancel = stripQmlComments(blocks.find((block) => block.includes("id: shutdownCancelButton")) || "");
     assert.ok(play && cancel, "both shutdown buttons must remain");
-    assert.ok(play.includes(halfWidth), "Shut down must take one deterministic half");
-    assert.ok(cancel.includes(halfWidth), "Cancel must take the other deterministic half");
-    assert.ok(!play.includes("Layout.fillWidth: true"), "Shut down must not rely on fillWidth");
+    assert.ok(play.includes("Layout.fillWidth: true"), "Shut down must be an expanding item");
+    assert.ok(
+        play.includes("Layout.preferredWidth: 1"),
+        "Shut down must carry the equal base hint so the engine splits equal halves",
+    );
+    assert.ok(cancel.includes("Layout.fillWidth: true"), "Cancel must be an expanding item");
+    assert.ok(
+        cancel.includes("Layout.preferredWidth: 1"),
+        "Cancel must carry the equal base hint so the engine splits equal halves",
+    );
 });
 

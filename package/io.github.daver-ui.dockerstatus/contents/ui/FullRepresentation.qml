@@ -559,20 +559,25 @@ Item {
                     }
                 }
 
-                // actions: both buttons always visible and deterministic equal halves of
-                // the row, so the row never reflows and the pair reads consistently.
+                // actions: both buttons share the row in exactly equal halves through the
+                // layout engine: equal fillWidth + equal preferredWidth: 1 hints make the
+                // engine split the available width equally and reflow in both directions.
+                // A self-referential preferredWidth computed from the row's own width was
+                // measured to freeze the row at its current width on narrow popups (the
+                // 30-GU minimum) and is deliberately not used.
                 RowLayout {
                     id: daemonActionRow
                     Layout.fillWidth: true
-                    // Without an unbounded maximum the row caps at its intrinsic width
-                    // while the children's preferredWidth reads the row's own width.
+                    // Unbounded maximum so fillWidth can span the card; otherwise the row
+                    // can cap at its intrinsic width.
                     Layout.maximumWidth: Number.POSITIVE_INFINITY
                     Layout.topMargin: 16
                     spacing: 9
 
                     PlasmaComponents3.Button {
                         id: startDaemonButton
-                        Layout.preferredWidth: (daemonActionRow.width - daemonActionRow.spacing) / 2
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
                         icon.name: "media-playback-start"
                         icon.color: paletteTokens.buttonPrimaryText
                         // Space between the left border and the content, matching
@@ -597,11 +602,12 @@ Item {
                     PlasmaComponents3.Button {
                         id: stopDaemonButton
                         icon.name: "media-playback-stop"
-                        // Both action buttons take deterministic equal halves of the row
-                        // (explicit preferredWidth from the row's width and spacing), so
-                        // the pair reads consistently and cannot reflow between
-                        // "Stop daemon" and "Confirm stop": only their labels change.
-                        Layout.preferredWidth: (daemonActionRow.width - daemonActionRow.spacing) / 2
+                        // Equal fillWidth + equal preferredWidth: 1 hints, matching the
+                        // Start button: the engine splits the row equally, so the pair
+                        // keeps its width between "Stop daemon" and "Confirm stop" as
+                        // only the label changes.
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
                         icon.color: paletteTokens.buttonDangerText
                         // Space between the left border and the content, matching
                         // the 12px padding the text fields already carry.
@@ -1557,8 +1563,10 @@ Item {
                             }
                         }
 
-                        // Deterministic equal halves, the same rule as the status card's
-                        // action row: the play and cancel buttons share the row equally.
+                        // Reflow-safe equal halves, the same pattern as the status card's
+                        // action row: equal fillWidth + equal preferredWidth: 1 hints make
+                        // the engine split the row equally in both grow and shrink
+                        // directions; no preferredWidth reads the row's own width.
                         RowLayout {
                             id: shutdownActionRow
                             Layout.fillWidth: true
@@ -1570,7 +1578,8 @@ Item {
 
                             PlasmaComponents3.Button {
                                 id: shutdownPlayButton
-                                Layout.preferredWidth: (shutdownActionRow.width - shutdownActionRow.spacing) / 2
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
                                 icon.name: "media-playback-start"
                                 icon.color: paletteTokens.buttonPrimaryText
                                 // Space between the left border and the content, matching
@@ -1598,7 +1607,8 @@ Item {
 
                             PlasmaComponents3.Button {
                                 id: shutdownCancelButton
-                                Layout.preferredWidth: (shutdownActionRow.width - shutdownActionRow.spacing) / 2
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
                                 icon.name: "media-playback-stop"
                                 // Space between the left border and the content, matching
                                 // the 12px padding the text fields already carry.
