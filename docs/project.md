@@ -1,9 +1,9 @@
 ---
-last_updated: 2026-10-18
+last_updated: 2026-12-17
 status: active
 description: Agent-facing entry point for the Docker Status plasmoid — stack, slices, commands, conventions, vocabulary and symptom routing.
 tags: [project, entry-point, routing, slices]
-version: 2.0
+version: 2.1
 doc_language: en
 ---
 
@@ -40,10 +40,12 @@ a menu is also a one-click surface; no rootless or user-scoped daemon support; n
 is polled, not streamed); no network access at all — no service of its own, no telemetry, no POST, no
 fetch, and no URL taken from configuration;
 no command string taken from configuration — with
-**two** recorded exceptions instead of one: the video-download row, where configuration supplies only
-validated values inside a command the widget builds,
-and the Podman Desktop launch, where the one
+**three** recorded exceptions instead of one: the video-download row, where configuration supplies only
+validated values inside a command the widget builds; the Podman Desktop launch, where the one
 configuration-supplied value is a validated executable path that is itself the quoted command;
+and the download-folder opener, where the binary is the fixed literal `xdg-open` and the only
+interpolated value is the download directory resolved and validated by `resolveDownloadDirectory()`
+and shell-quoted;
 the per-group compose play/stop adds a new
 `docker` mutation built from a docker-reported project label, not from configuration, and both new
 mutations run unprivileged, so the polkit grant is not widened for them — hence no `docker compose`
@@ -143,12 +145,14 @@ README.md                             the single human entry point
 
 ## Key Conventions
 
-- Executed commands are **fixed constants in `main.qml`**, with **two** recorded command-building
+- Executed commands are **fixed constants in `main.qml`**, with **three** recorded command-building
   boundaries: the video-download command, built in `dockerstatus.js` from a validated URL and validated
-  configuration values with every interpolated value shell-quoted, and the compose project play/stop and Podman
-  Desktop launch, built in `dockerstatus.js` from a docker-reported project label and a validated
-  executable path respectively; the Podman
-  Desktop builder is called again by the status card's square launch button. No other
+  configuration values with every interpolated value shell-quoted; the Podman Desktop launch, built from a
+  validated executable path; and the download-folder opener, built with the fixed literal `xdg-open` and
+  the `resolveDownloadDirectory()`-validated download directory as its one shell-quoted argument. The
+  compose project play/stop builder also lives in `dockerstatus.js`, from a docker-reported project label
+  rather than configuration. The Podman Desktop builder is called again by the status card's square launch
+  button, and the folder-opener builder answers the download sub-block's folder button. No other
   configuration value is a command; everywhere else configuration supplies only values inside a command
   the widget builds. The run-token trick
   appends a shell comment, which is safe only for strings this project builds itself.
@@ -252,6 +256,8 @@ README.md                             the single human entry point
   [troubleshooting.md](verification/troubleshooting.md#the-cookies-browser-setting-shows-brave-after-opening-the-options)
 - "the download finished but no file appeared" →
   [troubleshooting.md](verification/troubleshooting.md#the-download-finished-but-no-file-appeared)
+- "the open-folder button reports a failure or does nothing" →
+  [troubleshooting.md](verification/troubleshooting.md#the-open-folder-button-reports-a-failure-or-does-nothing)
 - "the shutdown play button stays disabled" →
   [troubleshooting.md](verification/troubleshooting.md#the-shutdown-play-button-stays-disabled)
 - "the machine powers off without asking for a password" →

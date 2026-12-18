@@ -4,7 +4,7 @@ category: status
 tags: [slice, generality, status, logic]
 aliases: [Status slice, Logic slice]
 related: [status-index, data-engine-contract, widget-slice]
-version: 1.0
+version: 1.1
 status: active
 ---
 
@@ -16,8 +16,9 @@ The pure-function core, in one file: `dockerstatus.js` plus the design rule that
 outside QML. Its form is deliberately narrow — strings and arrays in, plain objects and strings out,
 zero side effects, zero dependencies. This is the part of the plasmoid that can be proven without
 Plasma, and it is the reason the project has any automated tests at all. It also owns the download
-boundary: URL classification, shell quoting, the `yt-dlp` command builder and the download-result
-parsers all live here, so the one place user input reaches a shell is testable without Plasma.
+boundary: URL classification, shell quoting, the `yt-dlp` command builder, the download-folder opener
+builder and the download-result parsers all live here, so the one place user input reaches a shell is
+testable without Plasma.
 
 ## Boundaries
 
@@ -25,9 +26,9 @@ parsers all live here, so the one place user input reaches a shell is testable w
 container objects and their grouping by compose project; counting and the compact badge; severity
 mapping for both daemon and containers; the run-token helper; video-link classification; shell quoting;
 download-directory, binary, runtime
-and runtime resolution; download-command assembly; the Podman Desktop path resolver and the compose
-and Podman command builders; download-result parsing; the shutdown-duration
-resolver and the countdown formatting helpers.
+and runtime resolution; download-command assembly and the download-folder opener builder; the Podman
+Desktop path resolver and the compose and Podman command builders; download-result parsing; the
+shutdown-duration resolver and the countdown formatting helpers.
 
 **Out:** running anything (the [widget slice](../widget/widget-slice.md) owns the data sources and
 the processes); rendering (only `SeverityDot.qml` maps a severity to a colour); proving the behaviour
@@ -69,6 +70,7 @@ severity. The public surface, and what each function guarantees:
 | `COMPOSE_PROJECT_STANDALONE`, `COMPOSE_ACTION_START`, `COMPOSE_ACTION_STOP`, `PODMAN_DESKTOP_DEFAULT` | the compose/Podman constants: the no-project bucket (`""`), the two actions `buildComposeProjectCommand()` accepts, and the fallback executable name (`podman-desktop`) |
 | `buildComposeProjectCommand(opts)` | the assembled `docker start\|stop $(docker ps -aq --filter 'label=com.docker.compose.project=<project>')`, the project name one shell-quoted argument; returns `""` for the standalone bucket or an action outside `COMPOSE_ACTION_START`/`COMPOSE_ACTION_STOP`; appends `withRunToken()` when a token is given |
 | `buildPodmanDesktopCommand(opts)` | the quoted resolved path plus the run token and nothing else — no flag channel, no free-form arguments; appends `withRunToken()` when a token is given |
+| `buildOpenDownloadFolderCommand(opts)` | `xdg-open` plus the `resolveDownloadDirectory()`-validated directory as one shell-quoted argument — the binary is the fixed literal `xdg-open`, with no flag or argument channel; appends `withRunToken()` when a token is given |
 | `parseDownloadedFile(output)` | the `[Merger]` path when present, else the last `[download] Destination:` line; `""` when neither appears |
 | `extractErrorLine(output)` | the last `ERROR:` line when present, else the last non-empty line; bounded to 240 characters |
 | `SHUTDOWN_MINUTES_DEFAULT` / `SHUTDOWN_MINUTES_MINIMUM` | `15` / `10` — the default when the setting is blank or absent, and the floor a usable whole number must exceed |
@@ -88,8 +90,9 @@ fixed `systemctl poweroff` command stays in `main.qml` and is never touched. `nu
 answer for an unusable value; the caller disables play and shows why, rather than arming a nonsense
 countdown.
 
-The compose grouping and the Podman launch own a third boundary, and it is the second sanctioned
-command-building exception. The probe already carries the grouping identity: `parseContainers()` reads
+The compose grouping, the Podman launch and the download-folder opener own the bounded command-building
+boundaries beyond the video download: the second and third sanctioned exceptions. The probe already
+carries the grouping identity: `parseContainers()` reads
 `{name, state, project}` from the label-augmented `docker ps` line, and `groupContainersByComposeProject()`
 folds that flat list into `[{project, containers}]` — compose groups in first-seen order, the no-project
 bucket last and only when non-empty — so a machine that answers no label still shows one standalone group
@@ -97,12 +100,16 @@ rather than nothing. `buildComposeProjectCommand()` turns a group into
 `docker start|stop $(docker ps -aq --filter 'label=com.docker.compose.project=<project>')`, the project name
 interpolated as exactly one shell-quoted argument and the function returning `""` for the standalone
 bucket or an unvalidated action, while `buildPodmanDesktopCommand()` assembles the quoted resolved path
-plus the run token and nothing else. Both mutations are unprivileged — the user's own docker socket and
-the user's own session — so the daemon's start/stop asymmetry is untouched; the sources and surfaces that
-call both builders are in the [widget slice](../widget/widget-slice.md). The builders, the resolver, the
-`podmanDesktopPath` kcfg entry and their tests stand, and `main.qml` is the only caller of all three —
-the compose builder from the grouped container section, the Podman builder from the status card's square
-launch button, and the resolver behind both.
+plus the run token and nothing else. `buildOpenDownloadFolderCommand()` is the third: the binary is the
+fixed literal `xdg-open`, never configuration, and the only interpolated value is the download directory
+resolved and validated by `resolveDownloadDirectory()` and wrapped by `shellQuote()`, with the run token
+appended only when one is given. The compose and Podman mutations are unprivileged — the user's own
+docker socket and the user's own session — and the folder opener is the user's own file manager, so the
+daemon's start/stop asymmetry is untouched; the sources and surfaces that call the builders are in the
+[widget slice](../widget/widget-slice.md). The builders, the resolvers, the `podmanDesktopPath` kcfg entry
+and their tests stand, and `main.qml` is the only caller of every builder — the compose builder from the
+grouped container section, the Podman builder from the status card's square launch button, the
+folder-opener builder from the download sub-block's folder button — and the resolvers behind them.
 
 ## Conventions of this slice
 
@@ -121,7 +128,8 @@ launch button, and the resolver behind both.
   tested against a real `/bin/sh`, with a stub `yt-dlp` on `PATH` that prints its argv. A change to the
   quoting rule without a shell-level test is a regression waiting to happen. The assembled compose
   command is exercised the same way, with a stub `docker` and a project name carrying shell
-  metacharacters.
+  metacharacters, and the folder-opener command with a stub `xdg-open` and a directory carrying spaces
+  and shell metacharacters.
 
 ## Dependencies
 

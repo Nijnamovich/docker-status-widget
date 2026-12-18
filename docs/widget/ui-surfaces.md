@@ -4,7 +4,7 @@ category: widget
 tags: [ui, inventory, widget, surfaces, qml]
 aliases: [UI Surfaces, Widget UI Inventory]
 related: [widget-index, widget-slice, troubleshooting]
-version: 1.2
+version: 1.3
 status: active
 ---
 
@@ -33,7 +33,7 @@ There is no other surface. A new one is a design decision, not an implementation
 |---|---|
 | Severity is computed in `dockerstatus.js`; colour is chosen only in `SeverityDot.qml`. | No other file may map a state to a colour. |
 | Representations are pure consumers: properties in, signals out. | No `DataSource` access, and `Plasmoid.configuration` only for the compact icon name. |
-| Configuration never supplies a command, only validated values inside one. | The video-download row is the ONE place user input enters a command; the URL is validated against a host allow-list and every interpolated value is shell-quoted, so the run token stays safe. A second exception is a design change, not a configuration addition. |
+| Configuration never supplies a command, only validated values inside one. | Three sanctioned exceptions: the video-download row, the one place user input enters a command (the URL is validated against a host allow-list and every interpolated value is shell-quoted, so the run token stays safe); the Podman Desktop launch (a validated executable path that is itself the quoted command); and the download-folder opener (fixed literal `xdg-open` plus the `resolveDownloadDirectory()`-validated, shell-quoted directory). Any other exception is a design change, not a configuration addition. |
 | `unknown` never looks healthy. | Muted (the palette's `muted` grey), never neutral (the palette's `orange` accent). |
 | Secondary text stays secondary. | The palette's `muted` colour for small labels such as the cookies line and the running countdown; `opacity: 0.38` for a disabled button and `1.0`/`0.5` for the panel icon. |
 | Everything user-visible is translated. | `i18n(...)` for plain strings, `i18nc("@info", ...)` when the argument needs context. |
@@ -41,10 +41,14 @@ There is no other surface. A new one is a design decision, not an implementation
 Verification tooling: two `qmllint` binaries exist on this machine and they are not interchangeable. The
 one on `PATH` is Qt5 (`qt5-declarative 5.15.19`) and reports syntax only. The matching
 `/usr/lib/qt6/bin/qmllint` (`qt6-declarative 6.12.0`) is the semantic tool for a Plasma 6 target; on both
-QML roots it reports 0 errors and none of `[missing-property]`, `[incompatible-type]`, `[unresolved-type]`
-or `[import]`. Warning and info counts are version-bound and are **not** evidence, so they are not stated
-here. Every "Verification" line below means both binaries were run; "the Qt6 semantic run is clean" records
-that measured result, and the exit code is not the evidence (Qt6 exits 0 unless `--max-warnings` is set).
+QML roots it reports 0 errors and no `[incompatible-type]`, `[unresolved-type]` or `[import]` diagnostics.
+The only `[missing-property]` warnings are the known `KConfigPropertyMap` false-positive class on
+`Plasmoid.configuration` reads in `main.qml` (14 on master, 15 after the new `downloadDirectory` read):
+those members are defined by the kcfg file and invisible to static analysis. Warning and info counts are
+version-bound and are **not** evidence — CI's qmllint gate is errors-only by design — so they are not
+treated as gating. Every "Verification" line below means both binaries were run; "the Qt6 semantic run is
+clean" records that measured result (0 errors), and the exit code is not the evidence (Qt6 exits 0 unless
+`--max-warnings` is set).
 
 ## Component inventory
 
@@ -86,8 +90,8 @@ a status card pinned at the top (the daemon state label with the busy indicator,
 Podman Desktop launch buttons beside it, an ONLINE/OFFLINE pill, a
 running-container count and progress bar, the start/stop button row), the flat container list as the
 scrollable middle region, and one merged collapsible "Miscelánea" section pinned at the bottom, holding
-both the video-download row with its cookies-browser line and the "Countdown to Extinction" shutdown
-controls (each under its own inner title). The footer
+both the video-download row (with its clear control, folder-open button, cookies-browser line and feedback
+rows) and the "Countdown to Extinction" shutdown controls (each under its own inner title). The footer
 and the configurable bottom text are absent. It paints its own dark 20px-radius card, so Plasma's own
 background is switched off (`Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground` in `main.qml`).
 
@@ -99,18 +103,20 @@ Takes `daemonState`, `containers`, `daemonRunning`, `containerListEnabled`, `act
 `actionKind`, `actionFeedback`, `composeActionInFlight`, `composeActionProject`, `composeActionKind`,
 `composeActionFeedback`, `composeActionFeedbackSeverity`, `podmanLaunchInFlight`, `podmanLaunchFeedback`,
 `podmanLaunchFeedbackSeverity`, `downloaderEnabled`, `cookiesBrowser`, `downloadReady`,
-`downloadInFlight`, `downloadFeedback`, `downloadFeedbackSeverity`, `shutdownReady`, `shutdownMinutes`,
+`downloadInFlight`, `downloadFeedback`, `downloadFeedbackSeverity`, `folderOpenInFlight`,
+`folderOpenFeedback`, `folderOpenFeedbackSeverity`, `shutdownReady`, `shutdownMinutes`,
 `shutdownMinutesText`, `shutdownPending`, `shutdownInFlight`, `shutdownRemainingSeconds`, `shutdownFeedback`,
 `shutdownFeedbackSeverity`; emits `startRequested()`,
 `stopRequested()`, `refreshRequested()`, `podmanLaunchRequested()`,
-`downloadRequested(url)`, `shutdownStartRequested()`, `shutdownStopRequested()`,
+`downloadRequested(url)`, `openDownloadFolderRequested()`, `shutdownStartRequested()`, `shutdownStopRequested()`,
 `shutdownMinutesEdited(text)`, `composeStartRequested(project)` and
 `composeStopRequested(project)`.
 
 #### Data Flow
 All state flows down as properties from `main.qml`; the signals flow back up and are handled by
 `root.startDaemon()`, `root.stopDaemon()`, `root.refreshDaemonState()`, `root.downloadVideo(url)`,
-`root.startShutdownCountdown()`, `root.stopShutdownCountdown()` and `root.setShutdownMinutes(text)`.
+`root.openDownloadFolder()`, `root.startShutdownCountdown()`, `root.stopShutdownCountdown()` and
+`root.setShutdownMinutes(text)`.
 The container list model is `DockerStatus.groupContainersByComposeProject(fullRoot.containers)` — the core's
 grouping is the only model source — and each group keeps its open/closed state locally, starting closed on
 load; the collapse-all strip above the list bumps a root generation counter that every not-yet-tapped group
@@ -133,9 +139,16 @@ The status card shows the daemon state beside a severity dot (`halo: true`), an 
 text and tint both derive from that dot's `severityColor`, the running/total figure (`DockerStatus.countByState()`
 over the container count) over a progress bar whose fill is the same severity colour, and the action row.
 Every severity accent on the card — dot, pill, progress fill — is read from
-`statusDot.severityColor`; no colour is computed here. Both buttons are always visible and equal width
-(`Layout.fillWidth: true`); the row cannot reflow between "Stop daemon" and "Confirm stop", because both
-fill and only their labels change.
+`statusDot.severityColor`; no colour is computed here. Both buttons are always visible and split the
+`daemonActionRow` into deterministic equal halves through layout distribution: each carries
+`Layout.fillWidth: true` with an equal `Layout.preferredWidth: 1` base hint, and the row carries
+`Layout.fillWidth: true` plus `Layout.maximumWidth: Number.POSITIVE_INFINITY` so it spans the card instead
+of capping at its intrinsic width. The pair reflows with the popup width in both directions, and the split
+cannot shift between "Stop daemon" and "Confirm stop" because both keep their equal half and only their
+labels change. Binding either button's `preferredWidth` to the row's own width
+(`(daemonActionRow.width - daemonActionRow.spacing) / 2`) is deliberately not used: it makes the row's
+implicit width equal its current width, and was measured to freeze reflow, overflow the card by ~57px at
+the 30-grid-unit minimum popup width, and never redistribute on narrowing.
 Start is disabled while an action is in flight or while the daemon already runs, and stop is disabled
 while an action is in flight or while the daemon is not running. Stop never fires on one click — the first
 click arms a confirmation and shows a negative warning ("Stopping the daemon stops every running
@@ -197,14 +210,22 @@ each under its own inner title. The single header toggles one flag, `miscSection
 state, default true, never persisted and never signalled); the ± glyph reads the derived `miscBodyVisible`
 (`miscSectionExpanded || shutdownPending`), not the raw bool, so the affordance cannot lie while a
 countdown is armed. The download sub-block keeps its own `visible: fullRoot.downloaderEnabled` gate, so
-its inner title "Import content", the YouTube/X URL label, the
-`videoUrlField` + `downloadButton` + BusyIndicator row, the cookies line, the unsupported-paste line, the
-SeverityDot feedback row and a trailing 1px hairline all disappear together when the setting is off (the
-hairline is the sub-block's last child, so it never leaves a dangling rule). The countdown sub-block opens
-with its inner title "Countdown to Extinction" and the 35x35 "◷" timer tile inside the body beside that
-title; below them sit the minutes row — a "Minutes until
-power-off:" label with an inline `TextField` (`shutdownMinutesField`) — a wide play button ("Shut down" /
-"Shutting down…") and a narrow "Cancel" button, both with tooltips. The inline field is a second editing
+its inner title "Import content" with the right-side square 28x28 folder-open button (`folder-open`,
+enabled only while `downloadReady` and no open is in flight, tooltip `Open the download folder`), the
+YouTube/X URL label, the `videoUrlField` (with its trailing flat 24px clear control, visible only while the
+field holds text, disabled while a download is in flight, tooltip `Clear the pasted link`; the field's
+`rightPadding` switches 34/12 to keep text clear of it) + `downloadButton` + BusyIndicator row, the cookies
+line, the unsupported-paste line, the download `SeverityDot` feedback row, the folder-open `SeverityDot`
+feedback row (`folderOpenFeedback`) and a trailing 1px hairline all disappear together when the setting is
+off (the hairline is the sub-block's last child, so it never leaves a dangling rule). The countdown
+sub-block opens with its inner title "Countdown to Extinction" and the 35x35 "◷" timer tile inside the body
+beside that title; below them sit the minutes row — a "Minutes until
+power-off:" label with an inline `TextField` (`shutdownMinutesField`) — and the `shutdownActionRow`: a play
+button ("Shut down" / "Shutting down…") and a "Cancel" button that split the row into deterministic equal
+halves through layout distribution — both carry `Layout.fillWidth: true` and an equal `Layout.preferredWidth:
+1` base hint, and the row carries `Layout.fillWidth: true` with `Layout.maximumWidth:
+Number.POSITIVE_INFINITY` — both with tooltips; the superseded row-width-bound `preferredWidth` is
+deliberately not used, for the same reflow-freezing reason as the status card's action row. The inline field is a second editing
 surface for `shutdownCountdownMinutes`: it seeds once from the raw stored string (`shutdownMinutesText`),
 mirrors inbound changes only while it is unfocused (never a `text:` binding), and emits the raw text as
 `shutdownMinutesEdited(text)`. When the field loses focus it re-syncs a VALID field value from the stored
@@ -246,7 +267,12 @@ widget's gate.
 probe is **not** recorded in the repository, so treat the failure path as reviewed, not tested. The
 merged Miscelánea section was exercised through the headless render harness ([[render-preview]]) in three
 states — every block open, an armed countdown, and the downloader-off state — via
-`QT_QPA_PLATFORM=offscreen python3 tools/render_preview.py`.
+`QT_QPA_PLATFORM=offscreen python3 tools/render_preview.py`. The Node suite pins the new download-area
+controls and the equal-halves fillWidth-plus-preferredWidth row rules as static text (source shape, gates, right padding, signal
+emission, forwarded properties), and its real-shell stub `xdg-open` test covers the folder-opener command
+boundary; the folder-open button renders in the existing render harness states, while the clear control
+(visible only once the field holds text) and the new interactions remain review-grade — reviewed in a
+session.
 
 ### Video download row
 
@@ -260,32 +286,46 @@ inside the merged "Miscelánea" section. It is a row, not a
 separate component file, and it exists only inside the full representation.
 
 #### Interface
-Reads `downloaderEnabled`, `downloadReady`, `downloadInFlight`, `downloadFeedback` and
-`downloadFeedbackSeverity`; emits `downloadRequested(url)` with the raw field text. It builds no command
-and touches no `DataSource`.
+Reads `downloaderEnabled`, `downloadReady`, `downloadInFlight`, `downloadFeedback`,
+`downloadFeedbackSeverity`, `folderOpenInFlight`, `folderOpenFeedback` and
+`folderOpenFeedbackSeverity`; emits `downloadRequested(url)` with the raw field text and
+`openDownloadFolderRequested()` for the folder button. It builds no command and touches no `DataSource`.
 
 #### Data Flow
 `main.qml` owns the `download*` state and `root.downloadVideo(url)` validates the paste before a command
 exists; the row only reports the paste and renders the result. `downloadReady` is true once the one-shot
-`homeSource` has reported `$HOME`, because the resolved download directory is built from it. The row
-reuses `SeverityDot` for its feedback, so no second severity-to-colour mapping exists.
+`homeSource` has reported `$HOME`, because the resolved download directory is built from it. `main.qml`
+also owns `folderOpen*` state: `root.openDownloadFolder()` refuses before burning a run token while not
+`downloadReady` or already in flight, then runs `DockerStatus.buildOpenDownloadFolderCommand({ directory,
+home, token })` on the `folderOpenAction` one-shot; exit 0 clears the feedback and a non-zero exit surfaces
+`stderr` verbatim (or the fallback naming the exit code) with negative severity. The row reuses
+`SeverityDot` for both feedback rows, so no second severity-to-colour mapping exists.
 
 #### Usage Pattern
-Shown only while the `showVideoDownloader` setting is on, as a sub-block inside the Miscelánea section. The button is disabled while a download is in
+Shown only while the `showVideoDownloader` setting is on, as a sub-block inside the Miscelánea section. The Import button is disabled while a download is in
 flight, while the field is empty, or before `$HOME` is known. An unsupported paste is still accepted by
 the button — a click then reports why it was refused instead of the button looking dead — and an inline
-label warns "Only YouTube and X (Twitter) links are supported." while the paste is unsupported. The
-tooltip lives on the `ToolButton`, not the `TextField`: `PlasmaComponents3.ToolTip` renders only when its
-parent is an `AbstractButton`.
+label warns "Only YouTube and X (Twitter) links are supported." while the paste is unsupported. Inside
+`videoUrlField`, a trailing flat 24px `ToolButton` (`edit-clear-all`, accessible name `Clear`, tooltip
+`Clear the pasted link`) is visible only while the field holds text and disabled while a download is in
+flight; clicking it only empties the text, leaving run-result feedback alone, and the field's
+`rightPadding` is 34 while the control shows and 12 while hidden so typed text never runs beneath it. On
+the "Import content" inner-title row, at the top-right of the sub-block above the Import button, a square
+28x28 `ToolButton` (`folder-open`, accessible name and tooltip `Open the download folder`, same surface as
+the status-card square buttons) is enabled only when `downloadReady` is true and no open is in flight; it
+emits `openDownloadFolderRequested()` and builds no command. A failed open renders on the
+`folderOpenFeedback` `SeverityDot` row below the download feedback. The tooltip lives on the `ToolButton`,
+not the `TextField`: `PlasmaComponents3.ToolTip` renders only when its parent is an `AbstractButton`.
 
 #### Anti-Patterns
 Adding a free-form "extra yt-dlp arguments" setting — configuration supplies validated values, never
 flags. Building the command in the row instead of in `dockerstatus.js`, which would move the quoting
-boundary out of the tested layer. Rendering a second colour for the feedback. Putting the row in the
-compact representation: a panel item stays icon-sized.
+boundary out of the tested layer. Building the folder-open command here, or opening a path from the
+representation, instead of emitting `openDownloadFolderRequested()`. Rendering a second colour for the
+feedback. Putting the row in the compact representation: a panel item stays icon-sized.
 
 #### Verification
-`qmllint` (both binaries — see the verification-tooling note; the Qt6 semantic run is clean); the command boundary behind it is unit tested against a real shell. The row's layout and interaction are reviewed — in a session or as a render through the harness, [[render-preview]].
+`qmllint` (both binaries — see the verification-tooling note; the Qt6 semantic run is clean); the command boundaries behind it are unit tested against a real shell (`yt-dlp` and the stub `xdg-open` for the folder opener). The new clear control, folder-open button and feedback row are pinned as static text by the Node suite (source shape, gates, right padding, signal emission, forwarded properties); the row's layout and interaction are reviewed — in a session or as a render through the harness, [[render-preview]].
 
 ### Bundled app icon
 
@@ -477,6 +517,8 @@ The widget paints the mockup's fixed dark palette, not the Kirigami theme. The t
 | `containerScrollFloor` (`containerRowHeight * 3 / 2 + containerCollapseStripHeight` = 110px) | the container middle region's height floor: one and a half rows (78px) plus the 32px collapse-all strip folded in on top, so the scroll peek survives and the popup grows by a fixed 32px instead (`containerRowHeight` = 52) |
 | `Kirigami.Units.iconSizes.smallMedium` | the panel icon |
 | `Kirigami.Units.iconSizes.small` | the busy indicators |
+| `28×28` square `ToolButton` | status-card refresh and Podman Desktop launch buttons, the download sub-block's folder-open button; the compose group's flat play/stop pair |
+| `24×24` inline clear control | the flat trailing `ToolButton` anchored inside `videoUrlField` (`anchors.rightMargin: 6`; the field's `rightPadding` is 34 while it shows and 12 while hidden) |
 
 ### Typography
 
@@ -505,3 +547,5 @@ The widget paints the mockup's fixed dark palette, not the Kirigami theme. The t
   [troubleshooting.md](../verification/troubleshooting.md#the-download-row-is-missing-or-its-button-is-greyed-out)
 - A YouTube download that fails with "The page needs to be reloaded" →
   [troubleshooting.md](../verification/troubleshooting.md#youtube-fails-with-the-page-needs-to-be-reloaded)
+- The open-folder button reports a failure or does nothing →
+  [troubleshooting.md](../verification/troubleshooting.md#the-open-folder-button-reports-a-failure-or-does-nothing)

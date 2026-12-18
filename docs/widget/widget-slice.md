@@ -4,7 +4,7 @@ category: widget
 tags: [slice, generality, widget, qml]
 aliases: [Widget slice, QML surfaces slice]
 related: [widget-index, status-slice, ui-surfaces]
-version: 1.2
+version: 1.3
 status: active
 ---
 
@@ -20,8 +20,9 @@ config page. The form matters —
 
 ## Boundaries
 
-**In:** representation selection and layout; the nine `P5Support.DataSource` instances and their wiring
-(five for the Docker side, one for the Podman Desktop launch, two for the download row, one for the power-off);
+**In:** representation selection and layout; the ten `P5Support.DataSource` instances and their wiring
+(five for the Docker side, one for the Podman Desktop launch, three for the download area — `homeSource`,
+`downloadAction` and `folderOpenAction` — and one for the power-off);
 the grouped compose containers section and its per-group play/stop controls;
 `Plasmoid.contextualActions` and the start/stop/refresh handlers; the download handler and its
 observable state; the shutdown
@@ -33,9 +34,9 @@ severity-to-colour mapping; the kcfg entries and the `cfg_*` alias wiring; the c
 the privilege grant belongs to [privilege-slice](../privilege/privilege-slice.md); installing the
 package belongs to [installer-slice](../installer/installer-slice.md); linting and evidence belong to
 [verification-slice](../verification/verification-slice.md). Assembling a command from configuration
-is out of scope for every slice; the two sanctioned command-building exceptions are the video-download
-command and the compose/Podman commands, whose assembly and command boundary live in the
-[status slice](../status/status-slice.md).
+is out of scope for every slice; the three sanctioned command-building exceptions are the video-download
+command, the compose/Podman commands and the download-folder opener, whose assembly and command boundary
+live in the [status slice](../status/status-slice.md).
 
 ## Entry points
 
@@ -49,7 +50,7 @@ command and the compose/Podman commands, whose assembly and command boundary liv
 ## How it works
 
 `PlasmoidItem` is the root. `preferredRepresentation` is the full representation on a planar
-(desktop) form factor and null in a panel, which falls back to the compact one. Nine `DataSource`
+(desktop) form factor and null in a panel, which falls back to the compact one. Ten `DataSource`
 instances with the `executable` engine carry every command:
 
 | id | connectedSources | interval | role |
@@ -62,6 +63,7 @@ instances with the `executable` engine carry every command:
 | `homeSource` | `printf %s "$HOME"` (a constant) | `0` | one-shot at load: the shell expands `$HOME`; the result is validated before it is used |
 | `downloadAction` | the assembled yt-dlp command, assigned on demand | `0` | one-shot video download; the single event at exit closes the run, and the consumer still guards and accumulates in case a future engine streams |
 | `podmanLaunch` | the shell-quoted resolved Podman Desktop path, assigned on demand | `0` | one-shot Podman Desktop launch behind the status card's square button, built by `DockerStatus.buildPodmanDesktopCommand()`; stays in flight for as long as the app runs — the engine delivers exactly one event, at exit — so the flag is released when it closes and a wrong path fails immediately with the binary's own message |
+| `folderOpenAction` | the assembled `xdg-open` command, assigned on demand | `0` | one-shot download-folder opener behind the download sub-block's folder button, built by `DockerStatus.buildOpenDownloadFolderCommand()`: fixed literal `xdg-open` plus the resolved, shell-quoted directory; mirrors `podmanLaunch` — exit code `0` clears the feedback and a non-zero exit surfaces `stderr` verbatim (or a generic fallback naming the exit code), with the button disabled while the open is in flight |
 | `powerAction` | the fixed `systemctl poweroff`, assigned on demand | `0` | one-shot at countdown expiry; clears `shutdownInFlight` and surfaces the exit code and `stderr`; can stay alive while `systemctl` waits for the shutdown job |
 
 `effectivePollIntervalMs` is `max(1000, pollIntervalSeconds * 1000)`, so a configured sub-second
@@ -125,9 +127,20 @@ The Podman Desktop launch is a square 28x28 `ToolButton` beside the daemon-statu
 `launchPodmanDesktop()`, running `DockerStatus.buildPodmanDesktopCommand()` on the `podmanLaunch` one-shot —
 one source, one in-flight flag, exit code 0 clears the feedback and anything else surfaces stderr verbatim
 (or a generic fallback naming the exit code), with the button disabled while the app runs. The data-source
-count is nine. The backing logic — `DockerStatus.buildPodmanDesktopCommand()`,
+count is ten. The backing logic — `DockerStatus.buildPodmanDesktopCommand()`,
 `DockerStatus.resolvePodmanDesktopPath()`, the `podmanDesktopPath` kcfg entry and the `ConfigGeneral`
 setting — is the Podman Desktop command boundary, and `main.qml` is its caller.
+
+The popup's two paired action rows — the status card's Start/Stop pair and the countdown's Shut down/Cancel
+pair — split the row into deterministic equal halves through layout distribution, not a width read: both
+buttons carry `Layout.fillWidth: true` plus an equal `Layout.preferredWidth: 1` base hint, so the layout
+engine divides the row evenly between the two expanding items and the pair reflows with the popup in both
+directions. Each row carries `Layout.fillWidth: true` and `Layout.maximumWidth: Number.POSITIVE_INFINITY`,
+because without the unbounded maximum the row caps at its intrinsic width and stops spanning the card.
+Binding a button's `preferredWidth` to the row's own `width` — the superseded `(row.width - row.spacing) /
+2` rule — is deliberately not used: it makes the row's implicit width equal its current width, which was
+measured to freeze reflow, overflow the card by ~57px at the 30-grid-unit minimum popup width, and never
+redistribute when the desktop widget is narrowed.
 
 `downloadVideo(url)` is the one handler that accepts input. It classifies the paste with
 `DockerStatus.classifyVideoUrl()` before a command exists; a refused paste sets `downloadFeedback` and
@@ -136,6 +149,22 @@ never reaches the engine. Otherwise it sets `downloadInFlight`, clears the captu
 which shell-quotes every value. `homeSource` exists only to feed `homeDirectory` into that builder: a
 configured `~/Downloads` must be expanded to an absolute path before it is quoted. When the run ends,
 `downloadFeedbackSeverity` drives the same `SeverityDot` the header uses.
+
+The download sub-block also carries two controls that never build a command. Inside `videoUrlField` a trailing flat 24px
+`ToolButton` (`edit-clear-all`, accessible name `Clear`, tooltip `Clear the pasted link`) is visible only
+while the field holds text, is disabled while a download is in flight, and clicking it only empties the
+field — the field's `rightPadding` is 34 while it is visible and 12 while hidden, so typed text never runs
+beneath it. On the "Import content" inner-title row, top-right of the sub-block above the Import button, a
+square 28x28 `ToolButton` (`folder-open`, accessible name and tooltip `Open the download folder`) is enabled
+only when `downloadReady` (known `$HOME`) and no open is in flight, and emits
+`openDownloadFolderRequested()`. `main.qml` declares `readonly property bool downloadReady: homeDirectory
+!== ""`, forwards `folderOpenInFlight`, `folderOpenFeedback` and `folderOpenFeedbackSeverity` to the
+representation, and answers the signal with `openDownloadFolder()`, which refuses before `nextRunToken()`
+when not ready or already in flight and otherwise assigns `folderOpenAction.connectedSources` with
+`DockerStatus.buildOpenDownloadFolderCommand({ directory, home, token })`. Exit code `0` clears
+`folderOpenFeedback`; a non-zero exit surfaces `stderr` verbatim or the generic fallback naming the exit
+code, with negative severity, and the download sub-block renders it on a `SeverityDot`
+`folderOpenFeedback` row, mirroring the Podman launch and download feedback rows.
 
 The shutdown countdown is the other stateful handler, and it is widget-owned.
 `startShutdownCountdown()` arms it by setting `shutdownDeadlineMs` to `Date.now()` plus
@@ -160,13 +189,15 @@ resolver but reads and writes no configuration.
 
 ## Conventions of this slice
 
-- Commands are `readonly` constants in `main.qml`, with **two** command-building exceptions:
+- Commands are `readonly` constants in `main.qml`, with **three** command-building exceptions:
   the video-download command, assembled by `DockerStatus.buildVideoDownloadCommand()` from a validated
-  URL and validated configuration values with every interpolated value shell-quoted, and the compose
+  URL and validated configuration values with every interpolated value shell-quoted; the compose
   project play/stop plus the Podman Desktop launch, assembled by
-  `DockerStatus.buildComposeProjectCommand()` / `DockerStatus.buildPodmanDesktopCommand()`.
-  `main.qml` calls both builders — the compose one from the grouped container section, the Podman one
-  from the status-card button.
+  `DockerStatus.buildComposeProjectCommand()` / `DockerStatus.buildPodmanDesktopCommand()`; and the
+  download-folder opener, assembled by `DockerStatus.buildOpenDownloadFolderCommand()` with the fixed
+  literal `xdg-open` and the resolved, shell-quoted directory.
+  `main.qml` calls all three builders — the compose one from the grouped container section, the Podman one
+  from the status-card button, and the folder-opener one from the download sub-block's folder button.
   No other configuration value is a command; everywhere else configuration supplies only values inside
   a command the widget builds.
 - The per-project compose action needs no privilege — it is the user's own docker socket and the user's
@@ -200,12 +231,13 @@ resolver but reads and writes no configuration.
 
 ## Dependencies
 
-**Upstream:** `dockerstatus.js` for parsing, severity, the download-command builder and the compose/Podman
-command builders; `metadata.json`
+**Upstream:** `dockerstatus.js` for parsing, severity, the download-command builder, the download-folder
+opener builder and the compose/Podman command builders; `metadata.json`
 and `main.xml` for plugin identity and config defaults; the probed behaviour of Plasma 6.7.4 and
 plasma5support 6.7.4. **Runtime (download only):** a `yt-dlp` executable reachable on plasmashell's
 `PATH`; for YouTube a JavaScript runtime (`node` or `deno`); cookies from the configured browser (default
-Firefox) for X and for age-gated YouTube.
+Firefox) for X and for age-gated YouTube; `xdg-open` on plasmashell's `PATH` for the download sub-block's
+folder-open button (the freedesktop standard opener the fixed command invokes).
 **Runtime (Podman launch only):** the Podman Desktop executable, on plasmashell's `PATH` (default
 `podman-desktop`) or named by an absolute or `~/`-expanded path in the widget's options; the status
 card's square launch button is the UI trigger, and a wrong setting fails at click time with the
@@ -229,9 +261,12 @@ a running Plasma session.
   subscription.
 - Only `docker.service` is supported; there is no rootless or user-scoped daemon, and adding one
   would change this slice's assumptions about which command answers.
-- The download row's layout is previewable headless through the render harness ([[render-preview]]),
-  but only its command boundary is unit tested, so its enable/disable behaviour is reviewed until it
-  runs in a session.
+- The download row's layout is previewable headless through the render harness ([[render-preview]]), and
+  the new download-area controls are pinned as static text by the Node suite (source shape, gates,
+  padding, signal emission, forwarded properties), but its command boundary is what is unit tested
+  against a real shell; enable/disable behaviour is reviewed until it runs in a session. The folder
+  opener depends on `xdg-open` on plasmashell's `PATH`: a missing binary fails at click time with the
+  binary's own message on the sub-block's feedback row, not at load time.
 - The countdown lives in QML, so the play/stop timing, the inline field's interaction and the effective
   passwordless power-off are reviewed, not tested; the pure resolver (`resolveShutdownMinutes`), the two
   helpers (`shutdownRemainingSeconds`, `formatCountdown`) and the inline field's wiring (inbound property,

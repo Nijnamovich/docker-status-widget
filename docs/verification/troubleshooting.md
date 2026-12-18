@@ -4,7 +4,7 @@ category: verification
 tags: [troubleshooting, symptoms, verification, failures]
 aliases: [Troubleshooting, Symptom Write-ups]
 related: [verification-index, data-engine-contract, privilege-slice, installer-slice, widget-slice, status-slice]
-version: 1.1
+version: 1.2
 status: active
 ---
 
@@ -215,6 +215,23 @@ open that directory. If no path was reported, search the configured folder for `
 the setting is absolute or starts with `~/`, and that the user can write there.
 **Reference:** [../widget/ui-surfaces.md](../widget/ui-surfaces.md) — the download row's result
 feedback.
+
+## the open-folder button reports a failure or does nothing
+
+**Context:** the download sub-block's square folder-open button, beside the "Import content" inner title,
+is disabled or its click surfaces an error on the sub-block's feedback row.
+**Root cause:** the folder opener runs the fixed literal `xdg-open` with the resolved download directory as
+one shell-quoted argument, so the causes are: `xdg-open` is not reachable on plasmashell's `PATH` (its
+stderr is surfaced verbatim, or the generic "Opening the download folder failed (exit code %1)." when
+stderr is empty); the button is disabled until the one-shot `homeSource` has reported `$HOME`
+(`downloadReady`); or an open is already in flight and the handler ignores the second click.
+**Fix:** install `xdg-open` (the freedesktop opener) or make it reachable on the session `PATH` (check
+`systemctl --user show-environment`), then restart plasmashell so the environment is picked up. If the
+button is greyed out, confirm the "Download folder" setting resolves to an absolute path (a relative or
+unusable value falls back to `<home>/Downloads` via `resolveDownloadDirectory()`).
+**Reference:** [status-slice.md](../status/status-slice.md) — `buildOpenDownloadFolderCommand`;
+[../widget/widget-slice.md](../widget/widget-slice.md) — the `folderOpenAction` source and the download
+sub-block.
 
 ## the shutdown play button stays disabled
 
