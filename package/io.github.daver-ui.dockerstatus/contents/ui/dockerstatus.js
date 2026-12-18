@@ -397,6 +397,33 @@ function buildPodmanDesktopCommand(options) {
 }
 
 /*
+ * Download folder opener.
+ *
+ * This is the THIRD sanctioned command-building exception. The binary is a fixed
+ * literal ("xdg-open") and never configuration; the only interpolated value is
+ * the configured download directory, resolved and validated by
+ * resolveDownloadDirectory() (absolute, ~-expanded, trailing slashes trimmed; an
+ * empty, relative or control-character value falls back to <home>/Downloads) and
+ * then wrapped by shellQuote(). There is no free-form channel: no arguments, no
+ * flags, no command string from configuration -- the directory is one inert
+ * shell-quoted argument.
+ *
+ * tests/dockerstatus.test.mjs runs the assembled command through a real /bin/sh
+ * with a stub xdg-open on PATH and asserts the directory arrives intact as one
+ * argument.
+ */
+function buildOpenDownloadFolderCommand(options) {
+    var opts = options || {};
+    var command = "xdg-open " + shellQuote(resolveDownloadDirectory(opts.directory, opts.home));
+
+    if (opts.token === undefined || opts.token === null) {
+        return command;
+    }
+
+    return withRunToken(command, opts.token);
+}
+
+/*
  * Video downloads.
  *
  * This widget normally executes fixed command constants and never assembles a

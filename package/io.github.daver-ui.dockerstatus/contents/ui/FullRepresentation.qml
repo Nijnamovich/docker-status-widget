@@ -93,6 +93,12 @@ Item {
     property string podmanLaunchFeedback: ""
     property string podmanLaunchFeedbackSeverity: "muted"
 
+    // Download folder opener. main.qml owns the resolved directory and the one-shot;
+    // this file only renders the in-flight flag and a failure, never a command.
+    property bool folderOpenInFlight: false
+    property string folderOpenFeedback: ""
+    property string folderOpenFeedbackSeverity: "muted"
+
     // Local view state and nothing else: whether the ONE collapsible section --
     // the merged "Miscelánea" card that now holds both the video-download row and
     // the shutdown countdown -- has its body open. This is deliberately NOT
@@ -139,6 +145,9 @@ Item {
     // exactly like every other action here -- main.qml owns the resolved path and the
     // one-shot.
     signal podmanLaunchRequested()
+    // The download folder opener request: the representation emits it and builds no
+    // command; main.qml owns the resolved directory and the one-shot.
+    signal openDownloadFolderRequested()
     // Per-project compose actions name the project; the representation builds no command
     // and reaches for no data source -- it hands the project back to main.qml.
     signal composeStartRequested(string project)
@@ -550,16 +559,25 @@ Item {
                     }
                 }
 
-                // actions: both buttons always visible and equal width, so the row never
-                // reflows. The mockup makes them share the row equally.
+                // actions: both buttons share the row in exactly equal halves through the
+                // layout engine: equal fillWidth + equal preferredWidth: 1 hints make the
+                // engine split the available width equally and reflow in both directions.
+                // A self-referential preferredWidth computed from the row's own width was
+                // measured to freeze the row at its current width on narrow popups (the
+                // 30-GU minimum) and is deliberately not used.
                 RowLayout {
+                    id: daemonActionRow
                     Layout.fillWidth: true
+                    // Unbounded maximum so fillWidth can span the card; otherwise the row
+                    // can cap at its intrinsic width.
+                    Layout.maximumWidth: Number.POSITIVE_INFINITY
                     Layout.topMargin: 16
                     spacing: 9
 
                     PlasmaComponents3.Button {
                         id: startDaemonButton
                         Layout.fillWidth: true
+                        Layout.preferredWidth: 1
                         icon.name: "media-playback-start"
                         icon.color: paletteTokens.buttonPrimaryText
                         // Space between the left border and the content, matching
@@ -584,12 +602,12 @@ Item {
                     PlasmaComponents3.Button {
                         id: stopDaemonButton
                         icon.name: "media-playback-stop"
-                        // The mockup makes both action buttons share the row equally, which
-                        // deliberately supersedes the old narrow-stop rule: Stop used to be
-                        // Layout.fillWidth: false with Layout.preferredWidth: Kirigami.Units.gridUnit * 7.
-                        // The row still cannot reflow between "Stop daemon" and "Confirm stop",
-                        // because both buttons fill and only their labels change.
+                        // Equal fillWidth + equal preferredWidth: 1 hints, matching the
+                        // Start button: the engine splits the row equally, so the pair
+                        // keeps its width between "Stop daemon" and "Confirm stop" as
+                        // only the label changes.
                         Layout.fillWidth: true
+                        Layout.preferredWidth: 1
                         icon.color: paletteTokens.buttonDangerText
                         // Space between the left border and the content, matching
                         // the 12px padding the text fields already carry.
@@ -1184,12 +1202,48 @@ Item {
                         visible: fullRoot.downloaderEnabled
                         spacing: 8
 
-                        PlasmaComponents3.Label {
-                            text: i18n("Import content")
-                            color: paletteTokens.text
-                            font.family: paletteTokens.fontFamily
-                            font.pixelSize: paletteTokens.sectionTitlePixelSize
-                            font.weight: 650
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            PlasmaComponents3.Label {
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
+                                text: i18n("Import content")
+                                color: paletteTokens.text
+                                font.family: paletteTokens.fontFamily
+                                font.pixelSize: paletteTokens.sectionTitlePixelSize
+                                font.weight: 650
+                            }
+
+                            // Square icon button mirroring the status-card buttons,
+                            // top-right of the sub-block (above the Import button). It only
+                            // emits the request; main.qml owns the command and the one-shot.
+                            PlasmaComponents3.ToolButton {
+                                id: openDownloadFolderButton
+                                Layout.preferredWidth: 28
+                                Layout.preferredHeight: 28
+                                Layout.alignment: Qt.AlignVCenter
+                                icon.name: "folder-open"
+                                icon.color: paletteTokens.iconButtonText
+                                display: PlasmaComponents3.AbstractButton.IconOnly
+                                flat: false
+                                enabled: !fullRoot.folderOpenInFlight && fullRoot.downloadReady
+                                opacity: enabled ? 1 : 0.38
+                                text: i18n("Open the download folder")
+                                onClicked: fullRoot.openDownloadFolderRequested()
+
+                                background: Rectangle {
+                                    radius: paletteTokens.iconButtonRadius
+                                    color: openDownloadFolderButton.hovered ? paletteTokens.iconButtonSurfaceHover : paletteTokens.iconButtonSurface
+                                    border.width: paletteTokens.appBorderWidth
+                                    border.color: paletteTokens.line
+                                }
+
+                                PlasmaComponents3.ToolTip {
+                                    text: i18n("Open the download folder")
+                                }
+                            }
                         }
 
                         PlasmaComponents3.Label {
@@ -1212,7 +1266,9 @@ Item {
                                 color: paletteTokens.text
                                 placeholderTextColor: paletteTokens.placeholder
                                 leftPadding: 12
-                                rightPadding: 12
+                                // Leave room for the trailing clear control while it is
+                                // shown, so typed text never runs underneath it.
+                                rightPadding: clearUrlButton.visible ? 34 : 12
                                 enabled: !fullRoot.downloadInFlight
                                 onAccepted: {
                                     if (downloadButton.enabled) {
@@ -1225,6 +1281,33 @@ Item {
                                     border.width: paletteTokens.appBorderWidth
                                     border.color: videoUrlField.activeFocus ? paletteTokens.fieldBorderFocus : paletteTokens.fieldBorder
                                     radius: paletteTokens.controlRadius
+                                }
+
+                                // Flat trailing clear control inside the field's right edge
+                                // (Kirigami SearchField style). Hidden when the field is
+                                // empty, inert while a download is in flight; clicking only
+                                // empties the text -- the hint and button gates bind to it.
+                                PlasmaComponents3.ToolButton {
+                                    id: clearUrlButton
+                                    z: 1
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 24
+                                    height: 24
+                                    visible: videoUrlField.text !== ""
+                                    enabled: !fullRoot.downloadInFlight
+                                    opacity: enabled ? 1 : 0.38
+                                    icon.name: "edit-clear-all"
+                                    icon.color: paletteTokens.muted
+                                    display: PlasmaComponents3.AbstractButton.IconOnly
+                                    flat: true
+                                    text: i18n("Clear")
+                                    onClicked: videoUrlField.text = ""
+
+                                    PlasmaComponents3.ToolTip {
+                                        text: i18n("Clear the pasted link")
+                                    }
                                 }
                             }
 
@@ -1305,6 +1388,28 @@ Item {
                             PlasmaComponents3.Label {
                                 Layout.fillWidth: true
                                 text: fullRoot.downloadFeedback
+                                color: paletteTokens.text
+                                wrapMode: Text.WordWrap
+                                font.family: paletteTokens.fontFamily
+                                font.pixelSize: paletteTokens.subtlePixelSize
+                            }
+                        }
+
+                        // A failed open of the download folder is surfaced like every other
+                        // action failure, never swallowed. Invisible rows take no space.
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: fullRoot.folderOpenFeedback !== ""
+                            spacing: 6
+
+                            SeverityDot {
+                                Layout.alignment: Qt.AlignVCenter
+                                severity: fullRoot.folderOpenFeedbackSeverity
+                            }
+
+                            PlasmaComponents3.Label {
+                                Layout.fillWidth: true
+                                text: fullRoot.folderOpenFeedback
                                 color: paletteTokens.text
                                 wrapMode: Text.WordWrap
                                 font.family: paletteTokens.fontFamily
@@ -1458,8 +1563,15 @@ Item {
                             }
                         }
 
+                        // Reflow-safe equal halves, the same pattern as the status card's
+                        // action row: equal fillWidth + equal preferredWidth: 1 hints make
+                        // the engine split the row equally in both grow and shrink
+                        // directions; no preferredWidth reads the row's own width.
                         RowLayout {
+                            id: shutdownActionRow
                             Layout.fillWidth: true
+                            // Same unbounded-maximum rule as the status action row.
+                            Layout.maximumWidth: Number.POSITIVE_INFINITY
                             Layout.topMargin: 16
                             visible: fullRoot.miscBodyVisible
                             spacing: 9
@@ -1467,6 +1579,7 @@ Item {
                             PlasmaComponents3.Button {
                                 id: shutdownPlayButton
                                 Layout.fillWidth: true
+                                Layout.preferredWidth: 1
                                 icon.name: "media-playback-start"
                                 icon.color: paletteTokens.buttonPrimaryText
                                 // Space between the left border and the content, matching
@@ -1494,6 +1607,8 @@ Item {
 
                             PlasmaComponents3.Button {
                                 id: shutdownCancelButton
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
                                 icon.name: "media-playback-stop"
                                 // Space between the left border and the content, matching
                                 // the 12px padding the text fields already carry.

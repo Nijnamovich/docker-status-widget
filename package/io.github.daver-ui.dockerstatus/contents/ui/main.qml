@@ -14,7 +14,7 @@
  *     string twice is a no-op, so without the token a second button click would
  *     silently do nothing.
  *
- *  3. Executed commands are fixed constants below, with TWO deliberate, recorded
+ *  3. Executed commands are fixed constants below, with THREE deliberate, recorded
  *     exceptions. The video download needs the URL the user pasted, so it is assembled
  *     by DockerStatus.buildVideoDownloadCommand(), which validates the URL against a
  *     host allow-list and shell-quotes every interpolated value -- including the
@@ -22,10 +22,12 @@
  *     launch are the second: their commands are assembled by
  *     DockerStatus.buildComposeProjectCommand() / buildPodmanDesktopCommand(), which
  *     interpolate a value into one shell-quoted argument and expose no free-form channel.
- *     Both remaining exceptions shell-quote
+ *     The third is the download-folder opener, assembled by
+ *     DockerStatus.buildOpenDownloadFolderCommand(): the binary is the fixed literal
+ *     xdg-open and the only interpolated value is the resolved, shell-quoted configured
+ *     download directory, with no free-form channel. All three exceptions shell-quote
  *     every interpolated value, and that is what makes the trailing shell-comment token
- *     safe everywhere else. Do not add a third exception without reading
- *     dockerstatus.js and the tests that run the assembled command through a real shell.
+ *     safe everywhere else. The tests run each assembled command through a real shell.
  *
  *  4. Stopping the daemon is a destructive action (the power-off in note 5 is the
  *     other), and it is offered but never on a single click. The first click arms a
@@ -137,7 +139,17 @@ PlasmoidItem {
     property string podmanLaunchFeedback: ""
     property string podmanLaunchFeedbackSeverity: DockerStatus.SEVERITY_MUTED
 
+    // Download folder opener. Mirrors podmanLaunch's handler: an UNPRIVILEGED action
+    // (the user's own file manager) that widens no polkit grant, with one one-shot
+    // source and one in-flight flag; exit code 0 clears the feedback and anything else
+    // surfaces stderr verbatim (or a generic fallback), so a failed open is never
+    // swallowed.
+    property bool folderOpenInFlight: false
+    property string folderOpenFeedback: ""
+    property string folderOpenFeedbackSeverity: DockerStatus.SEVERITY_MUTED
+
     property string homeDirectory: ""
+    readonly property bool downloadReady: root.homeDirectory !== ""
     property bool downloadInFlight: false
     property string downloadFeedback: ""
     property string downloadFeedbackSeverity: DockerStatus.SEVERITY_MUTED
@@ -277,6 +289,27 @@ PlasmoidItem {
         podmanLaunch.connectedSources = [
             DockerStatus.buildPodmanDesktopCommand({
                 path: Plasmoid.configuration.podmanDesktopPath,
+                home: root.homeDirectory,
+                token: root.nextRunToken()
+            })
+        ];
+    }
+
+    // Download folder opener. The representation emits a request and builds no command;
+    // this assembles the one-shot from the configured directory through the pure builder.
+    // The guards run BEFORE nextRunToken(): a refused action never burns a token.
+    function openDownloadFolder() {
+        if (root.folderOpenInFlight || !root.downloadReady) {
+            return;
+        }
+
+        root.folderOpenInFlight = true;
+        root.folderOpenFeedback = "";
+        root.folderOpenFeedbackSeverity = DockerStatus.SEVERITY_MUTED;
+
+        folderOpenAction.connectedSources = [
+            DockerStatus.buildOpenDownloadFolderCommand({
+                directory: Plasmoid.configuration.downloadDirectory,
                 home: root.homeDirectory,
                 token: root.nextRunToken()
             })
@@ -634,6 +667,35 @@ PlasmoidItem {
         }
     }
 
+    // One-shot: the download folder opener, assembled by
+    // DockerStatus.buildOpenDownloadFolderCommand() and run by openDownloadFolder().
+    // Mirrors podmanLaunch: one source, one in-flight flag, exit code 0 clears the
+    // feedback and anything else surfaces stderr verbatim (or a generic fallback) so a
+    // failed open is never swallowed.
+    P5Support.DataSource {
+        id: folderOpenAction
+        engine: "executable"
+        interval: 0
+        connectedSources: []
+
+        onNewData: (sourceName, data) => {
+            root.folderOpenInFlight = false;
+
+            const exitCode = Number(data["exit code"]);
+            if (exitCode === 0) {
+                root.folderOpenFeedback = "";
+                root.folderOpenFeedbackSeverity = DockerStatus.SEVERITY_MUTED;
+                return;
+            }
+
+            const stderr = DockerStatus.normalizeOutput(data["stderr"]);
+            root.folderOpenFeedback = stderr !== ""
+                ? stderr
+                : i18nc("@info", "Opening the download folder failed (exit code %1).", exitCode);
+            root.folderOpenFeedbackSeverity = DockerStatus.SEVERITY_NEGATIVE;
+        }
+    }
+
     // --- Contextual actions --------------------------------------------------
     // There is deliberately no stop entry here. A context menu is still a one-click
     // surface, and the stop is destructive enough that the confirmation is the whole
@@ -668,10 +730,13 @@ PlasmoidItem {
         actionFeedback: root.actionFeedback
         downloaderEnabled: Plasmoid.configuration.showVideoDownloader
         cookiesBrowser: Plasmoid.configuration.cookiesBrowser
-        downloadReady: root.homeDirectory !== ""
+        downloadReady: root.downloadReady
         downloadInFlight: root.downloadInFlight
         downloadFeedback: root.downloadFeedback
         downloadFeedbackSeverity: root.downloadFeedbackSeverity
+        folderOpenInFlight: root.folderOpenInFlight
+        folderOpenFeedback: root.folderOpenFeedback
+        folderOpenFeedbackSeverity: root.folderOpenFeedbackSeverity
         shutdownReady: root.shutdownReady
         shutdownMinutes: root.shutdownMinutes
         shutdownMinutesText: Plasmoid.configuration.shutdownCountdownMinutes
@@ -699,5 +764,6 @@ PlasmoidItem {
         onComposeStartRequested: (project) => root.startComposeProject(project)
         onComposeStopRequested: (project) => root.stopComposeProject(project)
         onPodmanLaunchRequested: root.launchPodmanDesktop()
+        onOpenDownloadFolderRequested: root.openDownloadFolder()
     }
 }
